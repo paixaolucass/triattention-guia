@@ -1,0 +1,1689 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Overlens · TriAttention — Compressão Trigonométrica de KV Cache</title>
+  <meta name="description" content="Guia técnico sobre TriAttention: compressão trigonométrica de KV cache para raciocínio longo em LLMs. 2.5× throughput, 10.7× redução de memória, acurácia Full Attention no AIME25." />
+
+  <!-- Open Graph -->
+  <meta property="og:type"        content="website" />
+  <meta property="og:title"       content="Overlens · TriAttention — Compressão Trigonométrica de KV Cache" />
+  <meta property="og:description" content="Guia técnico sobre TriAttention: compressão trigonométrica que resolve gargalos de memória em raciocínio longo. 2.5× throughput, 10.7× redução de memória." />
+  <meta property="og:locale"      content="pt_BR" />
+
+  <!-- Twitter / X -->
+  <meta name="twitter:card"        content="summary" />
+  <meta name="twitter:title"       content="Overlens · TriAttention — KV Cache Trigonométrico" />
+  <meta name="twitter:description" content="Compressão de KV cache via série trigonométrica para raciocínio longo em LLMs. Guia técnico completo." />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&family=JetBrains+Mono:ital,wght@0,100..800;1,100..800&family=Outfit:wght@100..900&display=swap" rel="stylesheet" />
+  <style>
+    /* ─────────────────────────────────────────────
+       OVERLENS DESIGN TOKENS
+       ───────────────────────────────────────────── */
+    :root {
+      --neutral-black: #000000;
+      --neutral-950:   #101010;
+      --neutral-900:   #202020;
+      --neutral-800:   #303030;
+      --neutral-700:   #404040;
+      --neutral-600:   #5C5C5C;
+      --neutral-500:   #A4A4A4;
+      --neutral-400:   #BCBCBC;
+      --neutral-300:   #D4D4D4;
+      --neutral-200:   #E7E7E7;
+      --neutral-100:   #F2F2F2;
+      --neutral-white: #FFFFFF;
+
+      --brand-atmos:  #77C5D5;
+      --brand-kobold: #006298;
+      --brand-bleu:   #5691A1;
+      --brand-midori: #3E695C;
+      --brand-sahara: #D6A461;
+      --brand-boreal: #8B355F;
+      --brand-cotta:  #872526;
+      --brand-antar:  #BFE3ED;
+      --brand-azzay:  #79876D;
+      --brand-cloro:  #E2E99C;
+      --brand-arena:  #FAEDBC;
+      --brand-carota: #F87C56;
+      --brand-khewra: #DC625E;
+      --brand-nubia:  #FBDD7A;
+      --brand-calla:  #F4C3CC;
+
+      --background:       var(--neutral-black);
+      --foreground:       var(--neutral-100);
+      --card:             var(--neutral-900);
+      --card-foreground:  var(--neutral-100);
+      --muted:            var(--neutral-800);
+      --muted-foreground: var(--neutral-500);
+      --primary:          var(--neutral-white);
+      --primary-fg:       var(--neutral-950);
+      --border:           rgba(255, 255, 255, 0.10);
+      --border-hover:     rgba(255, 255, 255, 0.18);
+      --ring:             var(--neutral-600);
+
+      --guide-heavy:    var(--brand-kobold);
+      --guide-soft:     var(--brand-antar);
+      --info:           var(--brand-atmos);
+      --success-heavy:  var(--brand-midori);
+      --success-soft:   var(--brand-cloro);
+      --warning:        var(--brand-sahara);
+      --warning-soft:   var(--brand-nubia);
+      --error-heavy:    var(--brand-cotta);
+      --error-soft:     var(--brand-calla);
+
+      --accent-primary:    var(--neutral-white);
+      --accent-on-primary: var(--neutral-black);
+      --accent-soft:       var(--guide-soft);
+      --accent-lime:       var(--success-soft);
+      --accent-coral:      var(--brand-carota);
+      --accent-yellow:     var(--warning-soft);
+      --accent-teal:       var(--info);
+
+      --font-outfit:  "Outfit", ui-sans-serif, system-ui, sans-serif;
+      --font-heading: var(--font-outfit);
+      --font-body:    "Inter",  ui-sans-serif, system-ui, sans-serif;
+      --font-mono:    "JetBrains Mono", ui-monospace, monospace;
+
+      --radius-min: 4px;
+      --radius-xxs: 6px;
+      --radius-xs:  8px;
+      --radius-sm:  12px;
+      --radius-md:  16px;
+      --radius-lg:  24px;
+      --radius-xl:  32px;
+      --radius-xxl: 48px;
+      --radius-max: 100%;
+
+      --shadow-sm: 0 0 16px 0 rgba(0,0,0,.20);
+      --shadow-md: 0 4px 16px 0 rgba(0,0,0,.20);
+      --shadow-lg: 0 8px 16px 0 rgba(0,0,0,.20);
+
+      --sp-1: .25rem;  --sp-2: .5rem;   --sp-3: .75rem;  --sp-4: 1rem;
+      --sp-5: 1.25rem; --sp-6: 1.5rem;  --sp-8: 2rem;    --sp-10: 2.5rem;
+      --sp-12: 3rem;   --sp-16: 4rem;   --sp-20: 5rem;   --sp-24: 6rem;
+      --sp-32: 8rem;
+
+      --max-w: 90rem;
+      --px: clamp(1rem, 4vw, 3rem);
+
+      --ease: cubic-bezier(.4,0,.2,1);
+      --dur: .22s;
+    }
+
+    /* ─────────────────────────────────────────────
+       RESET
+       ───────────────────────────────────────────── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+    body {
+      background: var(--background);
+      color: var(--foreground);
+      font-family: var(--font-body);
+      font-size: 1rem;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+    img, svg { display: block; max-width: 100%; }
+    a { color: inherit; text-decoration: none; }
+    button { cursor: pointer; border: none; background: none; font: inherit; color: inherit; }
+    ul, ol { list-style: none; }
+
+    /* ─────────────────────────────────────────────
+       LAYOUT
+       ───────────────────────────────────────────── */
+    .wrap  { width: 100%; max-width: var(--max-w); margin-inline: auto; padding-inline: var(--px); }
+    .sec   { padding-block: clamp(var(--sp-16), 8vw, var(--sp-24)); }
+    .sec--alt { background: #090909; }
+
+    /* ─────────────────────────────────────────────
+       TIPOGRAFIA
+       ───────────────────────────────────────────── */
+    .eyebrow {
+      font-family: var(--font-outfit);
+      font-size: .6875rem; font-weight: 600;
+      letter-spacing: .12em; text-transform: uppercase;
+      color: var(--muted-foreground);
+    }
+    .eyebrow--accent { color: var(--neutral-400); }
+
+    h1,h2,h3,h4 { font-family: var(--font-heading); line-height: 1.08; letter-spacing: -.03em; }
+
+    .t-xl  { font-size: clamp(2.25rem,6vw,4.25rem); font-weight: 400; text-transform: uppercase; letter-spacing: .02em; }
+    .t-lg  { font-size: clamp(1.875rem,5vw,3rem);    font-weight: 500; text-transform: uppercase; letter-spacing: .05em; line-height: 1.1; }
+    .t-md  { font-size: clamp(1.25rem, 3vw,1.875rem); font-weight: 500; text-transform: uppercase; letter-spacing: .04em; }
+    .t-sm  { font-size: clamp(1rem,   2vw, 1.25rem);  font-weight: 500; text-transform: uppercase; letter-spacing: .03em; }
+    .t-xs  { font-size: .9375rem; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+
+    .body-lg { font-size: clamp(1.0625rem,1.5vw,1.1875rem); line-height: 1.78; color: var(--muted-foreground); }
+    .body-sm { font-size: .9375rem; line-height: 1.7;  color: var(--muted-foreground); }
+    .body-xs { font-size: .8125rem; line-height: 1.65; color: var(--muted-foreground); }
+
+    .text-accent  { color: var(--accent-primary); }
+    .text-teal    { color: var(--brand-atmos); }
+    .text-sky     { color: var(--brand-antar); }
+    .text-amber   { color: var(--brand-nubia); }
+    .text-coral   { color: var(--brand-carota); }
+    .text-lime    { color: var(--brand-cloro); }
+    .text-muted   { color: var(--muted-foreground); }
+
+    /* ─────────────────────────────────────────────
+       BOTÕES
+       ───────────────────────────────────────────── */
+    .btn {
+      display: inline-flex; align-items: center; gap: var(--sp-2);
+      padding: var(--sp-3) var(--sp-6);
+      border-radius: 999px;
+      font-family: var(--font-outfit); font-size: .8125rem; font-weight: 600;
+      letter-spacing: .1em; text-transform: uppercase; white-space: nowrap;
+      transition: all var(--dur) var(--ease);
+    }
+    .btn--solid { background: var(--neutral-white); color: var(--neutral-black); }
+    .btn--solid:hover { background: var(--neutral-200); transform: translateY(-1px); }
+    .btn--ghost { background: transparent; color: var(--foreground); border: 1px solid rgba(255,255,255,.18); }
+    .btn--ghost:hover { background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.30); }
+
+    /* ─────────────────────────────────────────────
+       NAV
+       ───────────────────────────────────────────── */
+    .nav {
+      position: fixed; inset: 0 0 auto; z-index: 100;
+      border-bottom: 1px solid transparent;
+      transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+    }
+    .nav.scrolled {
+      background: rgba(0,0,0,.88); backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px); border-color: var(--border);
+    }
+    .nav__inner {
+      display: flex; align-items: center; justify-content: space-between;
+      padding-block: var(--sp-4);
+    }
+    .nav__logo { display: flex; align-items: center; }
+    .nav__logo svg { height: 1.5rem; width: auto; display: block; }
+    .nav__links { display: flex; align-items: center; gap: var(--sp-1); }
+    .nav__link {
+      font-family: var(--font-outfit); font-size: .8125rem; font-weight: 500;
+      text-transform: uppercase; letter-spacing: .08em;
+      color: var(--muted-foreground); padding: var(--sp-2) var(--sp-3);
+      border-radius: var(--radius-xs);
+      transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
+    }
+    .nav__link:hover { color: var(--foreground); background: rgba(255,255,255,.05); }
+
+    .nav__toggle {
+      display: none; flex-direction: column; flex-wrap: wrap;
+      width: 2rem; height: 2rem; align-items: center; justify-content: center;
+      gap: 3.5px; padding: .25rem;
+      background: transparent; border: 1px solid var(--border);
+      border-radius: var(--radius-xs); cursor: pointer;
+      transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+    }
+    .nav__toggle:hover { border-color: var(--border-hover); background: rgba(255,255,255,.05); }
+    .nav__toggle__dot {
+      width: 3.5px; height: 3.5px; border-radius: 50%;
+      background: var(--muted-foreground); transition: background var(--dur) var(--ease);
+      flex-shrink: 0;
+    }
+    .nav__toggle:hover .nav__toggle__dot { background: var(--foreground); }
+
+    .nav-mobile {
+      position: fixed; inset: 0; z-index: 200;
+      background: rgba(0,0,0,.96); backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      display: flex; flex-direction: column;
+      padding: var(--sp-6) var(--sp-5);
+      opacity: 0; pointer-events: none;
+      transition: opacity .25s var(--ease);
+    }
+    .nav-mobile.open { opacity: 1; pointer-events: all; }
+    .nav-mobile__header {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-bottom: var(--sp-8);
+    }
+    .nav-mobile__close {
+      width: 2.5rem; height: 2.5rem; display: flex; align-items: center; justify-content: center;
+      background: rgba(255,255,255,.06); border: 1px solid var(--border);
+      border-radius: var(--radius-xs); cursor: pointer; color: var(--foreground);
+      transition: background var(--dur) var(--ease);
+    }
+    .nav-mobile__close:hover { background: rgba(255,255,255,.12); }
+    .nav-mobile__links { display: flex; flex-direction: column; gap: var(--sp-2); flex: 1; }
+    .nav-mobile__link {
+      font-family: var(--font-outfit); font-size: 1.5rem; font-weight: 600;
+      color: var(--muted-foreground); padding: var(--sp-3) var(--sp-4);
+      border-radius: var(--radius-sm);
+      transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
+      display: flex; align-items: center; gap: var(--sp-3);
+    }
+    .nav-mobile__link:hover { color: var(--foreground); background: rgba(255,255,255,.04); }
+    .nav-mobile__link--top {
+      font-size: 1rem; opacity: .6;
+      margin-bottom: var(--sp-2); padding-bottom: var(--sp-4);
+      border-bottom: 1px solid var(--border);
+    }
+
+    /* ─────────────────────────────────────────────
+       HERO
+       ───────────────────────────────────────────── */
+    .hero {
+      min-height: 100svh; display: flex; align-items: center;
+      padding-top: 6rem; position: relative; overflow: hidden;
+    }
+    .hero::before {
+      content: ""; position: absolute; inset: 0; pointer-events: none;
+      background:
+        radial-gradient(ellipse 55% 60% at 5% 30%, rgba(119,197,213,.10) 0%, transparent 60%),
+        radial-gradient(ellipse 60% 50% at 85% 75%, rgba(0,98,152,.08) 0%, transparent 65%),
+        radial-gradient(ellipse 40% 45% at 55% 10%, rgba(191,227,237,.05) 0%, transparent 60%);
+    }
+    .hero__inner {
+      position: relative; z-index: 1;
+      padding-block: var(--sp-10) var(--sp-10);
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: var(--sp-12);
+      align-items: start;
+    }
+
+    /* Hero visual — Terminal TriAttention */
+    .hero__visual {
+      position: relative; display: flex; flex-direction: column;
+      align-items: flex-start; width: 100%; gap: var(--sp-4);
+    }
+    .cc-terminal {
+      width: 100%;
+      background: #0E0E0E; border: 1px solid rgba(255,255,255,.10);
+      border-radius: var(--radius-lg); overflow: hidden;
+      box-shadow: 0 24px 60px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.04);
+      font-family: var(--font-mono); font-size: .8125rem;
+    }
+    .cc-terminal__bar {
+      display: flex; align-items: center; gap: var(--sp-2);
+      padding: var(--sp-3) var(--sp-4);
+      background: #161616; border-bottom: 1px solid rgba(255,255,255,.06);
+    }
+    .cc-dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; }
+    .cc-dot--red    { background: #FF5F57; }
+    .cc-dot--yellow { background: #FFBD2E; }
+    .cc-dot--green  { background: #28C840; }
+    .cc-terminal__title {
+      flex: 1; text-align: center;
+      font-size: .6875rem; color: var(--muted-foreground); letter-spacing: .04em;
+    }
+    .cc-terminal__body { padding: var(--sp-5); display: flex; flex-direction: column; gap: var(--sp-3); }
+    .cc-line { display: flex; gap: var(--sp-3); align-items: flex-start; opacity: 0; }
+    .cc-line.cc-show { animation: ccFadeIn .35s var(--ease) forwards; }
+    @keyframes ccFadeIn { from{opacity:0;transform:translateY(4px)} to{opacity:1;transform:translateY(0)} }
+    .cc-prompt { color: var(--brand-atmos); font-weight: 700; flex-shrink: 0; padding-top: .05em; }
+    .cc-cmd    { color: var(--neutral-200); }
+    .cc-info   { color: var(--brand-atmos); }
+    .cc-ok     { color: var(--brand-cloro); }
+    .cc-amber  { color: var(--brand-nubia); }
+
+    .badge {
+      display: inline-flex; align-items: center; gap: var(--sp-2);
+      padding: var(--sp-1) var(--sp-3);
+      background: rgba(255,255,255,.05); border: 1px solid var(--border);
+      border-radius: var(--radius-xxs);
+      font-size: .6875rem; font-weight: 600;
+      text-transform: uppercase; letter-spacing: .06em;
+      color: var(--muted-foreground);
+    }
+    .hero__visual-caption {
+      display: flex; flex-wrap: wrap; gap: var(--sp-2);
+      padding-inline: var(--sp-2);
+    }
+    .hero__visual-caption .badge { background: rgba(255,255,255,.04); }
+    .hero__stats {
+      display: flex; flex-wrap: wrap; gap: var(--sp-8);
+      margin-top: var(--sp-10); padding-top: var(--sp-8);
+      border-top: 1px solid var(--border);
+    }
+    .hero__stat-num {
+      font-family: var(--font-heading); font-size: 2rem; font-weight: 400;
+      line-height: 1; letter-spacing: -.02em;
+      background: linear-gradient(135deg, var(--neutral-white) 0%, var(--neutral-500) 100%);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
+    }
+    .hero__stat-label {
+      font-family: var(--font-outfit); font-size: .6875rem; font-weight: 500;
+      letter-spacing: .08em; text-transform: uppercase;
+      color: var(--muted-foreground); margin-top: var(--sp-1);
+    }
+    .hero__features {
+      display: flex; flex-wrap: wrap; gap: var(--sp-2);
+      margin-top: var(--sp-8);
+    }
+    .hero__feature {
+      display: inline-flex; align-items: center; gap: var(--sp-2);
+      padding: var(--sp-2) var(--sp-4);
+      background: rgba(119,197,213,.07);
+      border: 1px solid rgba(119,197,213,.22);
+      border-radius: 999px;
+      font-family: var(--font-outfit); font-size: .75rem; font-weight: 600;
+      text-transform: uppercase; letter-spacing: .07em;
+      color: var(--neutral-300);
+      transition: background .2s, border-color .2s, color .2s;
+    }
+    .hero__feature:hover {
+      background: rgba(119,197,213,.12);
+      border-color: rgba(119,197,213,.38);
+      color: var(--foreground);
+    }
+    .hero__feature .material-symbols-outlined { font-size: .9375rem; color: var(--brand-atmos); }
+    .hero__tag {
+      display: inline-flex; align-items: center; gap: var(--sp-2);
+      margin-bottom: var(--sp-8);
+      padding: var(--sp-2) var(--sp-4);
+      background: rgba(119,197,213,.09);
+      border: 1px solid rgba(119,197,213,.28);
+      border-radius: 999px;
+    }
+    .hero__dot {
+      width: 6px; height: 6px; border-radius: 50%;
+      background: var(--brand-atmos);
+      animation: pulse-dot 2s ease-in-out infinite;
+    }
+    @keyframes pulse-dot { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:.5;transform:scale(.75)} }
+    .hero__title { max-width: 100%; margin-bottom: var(--sp-6); text-wrap: balance; line-height: 1.05; overflow-wrap: break-word; }
+    .hero__title em {
+      font-style: normal;
+      color: var(--brand-atmos);
+      -webkit-text-fill-color: var(--brand-atmos);
+    }
+    .hero__sub { max-width: 52ch; margin-bottom: var(--sp-10); }
+    .hero__acts { display: flex; flex-wrap: wrap; gap: var(--sp-4); }
+
+    /* ─────────────────────────────────────────────
+       HUB — NAVEGAÇÃO
+       ───────────────────────────────────────────── */
+    .hub-sec {
+      background: var(--background);
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+    .hub-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: var(--sp-5);
+    }
+    .hub-card {
+      display: flex; flex-direction: column; gap: var(--sp-4);
+      padding: var(--sp-6);
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      text-decoration: none; color: inherit;
+      transition: border-color var(--dur) var(--ease), transform var(--dur) var(--ease), background var(--dur) var(--ease);
+      position: relative; overflow: hidden;
+    }
+    .hub-card::before {
+      content: ""; position: absolute; inset: 0;
+      background: linear-gradient(135deg, transparent 60%, rgba(255,255,255,.015) 100%);
+      pointer-events: none;
+    }
+    .hub-card:hover { border-color: var(--border-hover); transform: translateY(-2px); background: #282828; }
+    .hub-card__icon { font-size: 1.5rem; line-height: 1; color: var(--muted-foreground); }
+    .hub-card__title {
+      font-family: var(--font-heading); font-size: 1rem; font-weight: 600;
+      color: var(--foreground); line-height: 1.2;
+      text-transform: uppercase; letter-spacing: .06em;
+    }
+    .hub-card__desc { font-size: .875rem; color: var(--muted-foreground); line-height: 1.65; }
+    .hub-card__arrow { margin-top: auto; transition: transform var(--dur) var(--ease), color var(--dur) var(--ease); }
+    .hub-card:hover .hub-card__arrow { transform: translateX(3px); color: var(--foreground); }
+
+    .hub-card--teal:hover   { border-color: rgba(119,197,213,.3); }
+    .hub-card--kobold:hover { border-color: rgba(0,98,152,.4); }
+    .hub-card--amber:hover  { border-color: rgba(251,221,122,.3); }
+    .hub-card--coral:hover  { border-color: rgba(248,124,86,.3); }
+    .hub-card--lime:hover   { border-color: rgba(226,233,156,.3); }
+
+    /* ─────────────────────────────────────────────
+       SECTION HEADER
+       ───────────────────────────────────────────── */
+    .sec-header { margin-bottom: clamp(var(--sp-10),5vw,var(--sp-16)); }
+    .sec-header .eyebrow { margin-bottom: var(--sp-3); }
+    .sec-header .t-lg    { max-width: 22ch; margin-bottom: var(--sp-4); }
+    .sec-header .body-lg { max-width: 54ch; }
+
+    /* ─────────────────────────────────────────────
+       TUTORIAL CARDS (acordeão 3 colunas)
+       ───────────────────────────────────────────── */
+    .tutorial-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: var(--sp-4);
+      align-items: start;
+    }
+    .tut-card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: var(--radius-md); overflow: hidden;
+      transition: border-color var(--dur) var(--ease);
+    }
+    .tut-card:hover { border-color: var(--border-hover); }
+    .tut-card__header {
+      display: flex; align-items: center; gap: var(--sp-3);
+      padding: var(--sp-5); cursor: pointer;
+      transition: background var(--dur) var(--ease);
+    }
+    .tut-card__header:hover { background: rgba(255,255,255,.02); }
+    .tut-card__num {
+      width: 34px; height: 34px; border-radius: var(--radius-xs);
+      display: flex; align-items: center; justify-content: center;
+      font-family: var(--font-outfit); font-size: .8125rem; font-weight: 700;
+      flex-shrink: 0;
+    }
+    .tut-card__num--teal   { background: rgba(119,197,213,.12); color: var(--brand-atmos); }
+    .tut-card__num--kobold { background: rgba(0,98,152,.12);    color: var(--brand-antar); }
+    .tut-card__num--amber  { background: rgba(251,221,122,.10); color: var(--brand-nubia); }
+    .tut-card__num--coral  { background: rgba(248,124,86,.10);  color: var(--brand-carota); }
+    .tut-card__num--lime   { background: rgba(226,233,156,.10); color: var(--brand-cloro); }
+    .tut-card__info { flex: 1; min-width: 0; }
+    .tut-card__title {
+      font-family: var(--font-heading); font-size: .9375rem; font-weight: 600;
+      text-transform: uppercase; letter-spacing: .04em; line-height: 1.2;
+    }
+    .tut-card__sub { font-size: .75rem; color: var(--muted-foreground); margin-top: var(--sp-1); line-height: 1.4; }
+    .tut-card__chevron {
+      flex-shrink: 0; color: var(--muted-foreground);
+      transition: transform var(--dur) var(--ease), color var(--dur) var(--ease);
+      font-size: 1.125rem;
+    }
+    .tut-card.is-open .tut-card__chevron { transform: rotate(180deg); color: var(--foreground); }
+    .tut-card__body { max-height: 0; overflow: hidden; transition: max-height .3s var(--ease); }
+    .tut-card.is-open .tut-card__body { max-height: 2000px; }
+    .tut-card__inner { padding: 0 var(--sp-5) var(--sp-5); border-top: 1px solid var(--border); }
+    .tut-card__desc { font-size: .875rem; color: var(--muted-foreground); line-height: 1.7; margin-top: var(--sp-4); }
+    .tut-card__list { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: var(--sp-3); }
+    .tut-card__list li {
+      font-size: .875rem; color: var(--muted-foreground); line-height: 1.65;
+      padding-left: var(--sp-4); position: relative;
+    }
+    .tut-card__list li::before { content: "·"; position: absolute; left: 0; color: var(--brand-atmos); }
+    .tut-card__tip {
+      margin-top: var(--sp-4); padding: var(--sp-3) var(--sp-4);
+      background: rgba(119,197,213,.06);
+      border-left: 2px solid rgba(119,197,213,.35);
+      border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+      font-size: .8125rem; color: var(--muted-foreground); line-height: 1.6;
+    }
+    .tut-card__tip strong { color: var(--brand-atmos); }
+
+    /* ─────────────────────────────────────────────
+       CONCEPT CARDS (acordeão lista completa)
+       ───────────────────────────────────────────── */
+    .concept-grid { display: grid; gap: var(--sp-5); }
+    .concept-card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: var(--radius-md); overflow: hidden;
+      transition: border-color var(--dur) var(--ease);
+    }
+    .concept-card:hover { border-color: var(--border-hover); }
+    .concept-card__header {
+      padding: var(--sp-6); display: flex; align-items: flex-start;
+      gap: var(--sp-4); cursor: pointer;
+      transition: background var(--dur) var(--ease);
+    }
+    .concept-card__header:hover { background: rgba(255,255,255,.02); }
+    .concept-card__icon {
+      width: 48px; height: 48px; border-radius: var(--radius-sm);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 1.5rem; flex-shrink: 0;
+    }
+    .concept-card__icon--teal   { background: rgba(119,197,213,.12); }
+    .concept-card__icon--kobold { background: rgba(0,98,152,.12); }
+    .concept-card__icon--amber  { background: rgba(251,221,122,.10); }
+    .concept-card__icon--coral  { background: rgba(248,124,86,.10); }
+    .concept-card__icon--lime   { background: rgba(226,233,156,.10); }
+    .concept-card__content { flex: 1; }
+    .concept-card__title {
+      font-family: var(--font-heading); font-size: 1.125rem; font-weight: 600;
+      text-transform: uppercase; letter-spacing: .04em; margin-bottom: var(--sp-2);
+    }
+    .concept-card__subtitle { font-size: .875rem; color: var(--muted-foreground); line-height: 1.6; }
+    .concept-card__expand {
+      flex-shrink: 0; width: 32px; height: 32px;
+      display: flex; align-items: center; justify-content: center;
+      border-radius: var(--radius-xs); background: rgba(255,255,255,.05);
+      color: var(--muted-foreground); transition: all var(--dur) var(--ease);
+    }
+    .concept-card__header:hover .concept-card__expand { background: rgba(255,255,255,.10); color: var(--foreground); }
+    .concept-card__body { max-height: 0; overflow: hidden; transition: max-height .3s var(--ease); }
+    .concept-card.is-open .concept-card__body { max-height: 3000px; }
+    .concept-card.is-open .concept-card__expand { transform: rotate(180deg); }
+    .concept-card__inner { padding: 0 var(--sp-6) var(--sp-6); border-top: 1px solid var(--border); }
+    .concept-card__desc {
+      font-size: .9375rem; color: var(--muted-foreground); line-height: 1.75;
+      margin-top: var(--sp-5); margin-bottom: var(--sp-4);
+    }
+    .concept-card__list { display: flex; flex-direction: column; gap: var(--sp-3); margin-top: var(--sp-3); }
+    .concept-card__list li {
+      font-size: .9375rem; color: var(--muted-foreground); line-height: 1.65;
+      padding-left: var(--sp-5); position: relative;
+    }
+    .concept-card__list li::before { content: "→"; position: absolute; left: 0; color: var(--brand-atmos); }
+    .concept-card__tip {
+      margin-top: var(--sp-5); padding: var(--sp-4);
+      background: rgba(119,197,213,.06); border: 1px solid rgba(119,197,213,.18);
+      border-radius: var(--radius-sm);
+      font-size: .875rem; color: var(--muted-foreground); line-height: 1.65;
+    }
+    .concept-card__tip strong { color: var(--brand-atmos); }
+
+    /* ─────────────────────────────────────────────
+       FORMULA BLOCK
+       ───────────────────────────────────────────── */
+    .formula-block {
+      background: #0D0D0D; border: 1px solid var(--border);
+      border-radius: var(--radius-sm); padding: var(--sp-5) var(--sp-6);
+      margin-top: var(--sp-5);
+    }
+    .formula-block__label {
+      font-family: var(--font-outfit); font-size: .625rem; font-weight: 700;
+      text-transform: uppercase; letter-spacing: .12em;
+      color: var(--brand-atmos); margin-bottom: var(--sp-3);
+    }
+    .formula-block__text {
+      font-family: var(--font-mono); font-size: .875rem;
+      line-height: 1.8; color: var(--neutral-300);
+      white-space: pre-wrap; word-break: break-word;
+    }
+    .formula-block__text .k { color: var(--brand-antar); }
+    .formula-block__text .v { color: var(--brand-atmos); }
+    .formula-block__text .s { color: var(--brand-nubia); }
+    .formula-block__text .h { color: var(--brand-carota); }
+    .formula-block__text .c { color: var(--neutral-600); font-style: italic; }
+
+    /* ─────────────────────────────────────────────
+       METRIC CARDS
+       ───────────────────────────────────────────── */
+    .metric-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: var(--sp-4);
+    }
+    .metric-card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: var(--radius-md); padding: var(--sp-6);
+      display: flex; flex-direction: column; gap: var(--sp-3);
+      transition: border-color var(--dur) var(--ease), transform var(--dur) var(--ease);
+    }
+    .metric-card:hover { border-color: var(--border-hover); transform: translateY(-2px); }
+    .metric-card--teal   { border-top: 2px solid var(--brand-atmos); }
+    .metric-card--kobold { border-top: 2px solid var(--brand-kobold); }
+    .metric-card--amber  { border-top: 2px solid var(--brand-nubia); }
+    .metric-card--coral  { border-top: 2px solid var(--brand-carota); }
+    .metric-card__eyebrow {
+      font-family: var(--font-outfit); font-size: .625rem; font-weight: 700;
+      text-transform: uppercase; letter-spacing: .12em;
+    }
+    .metric-card__eyebrow--teal   { color: var(--brand-atmos); }
+    .metric-card__eyebrow--kobold { color: var(--brand-antar); }
+    .metric-card__eyebrow--amber  { color: var(--brand-nubia); }
+    .metric-card__eyebrow--coral  { color: var(--brand-carota); }
+    .metric-card__num {
+      font-family: var(--font-heading); font-size: 2.5rem; font-weight: 400;
+      line-height: 1; letter-spacing: -.03em;
+      background: linear-gradient(135deg, var(--neutral-white) 0%, var(--neutral-400) 100%);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
+    }
+    .metric-card__label {
+      font-family: var(--font-outfit); font-size: .8125rem; font-weight: 600;
+      text-transform: uppercase; letter-spacing: .04em; color: var(--foreground);
+    }
+    .metric-card__desc {
+      font-size: .8125rem; color: var(--muted-foreground); line-height: 1.6;
+      border-top: 1px solid var(--border); padding-top: var(--sp-3); margin-top: auto;
+    }
+
+    /* ─────────────────────────────────────────────
+       COMPARISON TABLE
+       ───────────────────────────────────────────── */
+    .compare-wrap {
+      overflow-x: auto; border-radius: var(--radius-md); border: 1px solid var(--border);
+      margin-top: var(--sp-10);
+    }
+    .compare-table { width: 100%; border-collapse: collapse; font-size: .875rem; }
+    .compare-table thead tr { background: #161616; border-bottom: 1px solid var(--border); }
+    .compare-table th {
+      font-family: var(--font-outfit); font-size: .6875rem; font-weight: 600;
+      text-transform: uppercase; letter-spacing: .1em;
+      color: var(--muted-foreground); padding: var(--sp-4) var(--sp-5);
+      text-align: left; white-space: nowrap;
+    }
+    .compare-table th:not(:first-child) { text-align: center; }
+    .compare-table td {
+      padding: var(--sp-4) var(--sp-5); color: var(--muted-foreground);
+      border-bottom: 1px solid rgba(255,255,255,.05);
+    }
+    .compare-table td:not(:first-child) { text-align: center; }
+    .compare-table tbody tr:last-child td { border-bottom: none; }
+    .compare-table tbody tr:hover td { background: rgba(255,255,255,.02); }
+    .compare-table tbody tr.row--highlight td { background: rgba(119,197,213,.04); }
+    .compare-table tbody tr.row--highlight td:first-child { color: var(--brand-atmos); font-weight: 600; }
+    .badge-val {
+      display: inline-block; padding: 2px var(--sp-2);
+      border-radius: var(--radius-xxs);
+      font-family: var(--font-mono); font-size: .75rem; font-weight: 600;
+    }
+    .badge-val--great { background: rgba(119,197,213,.14); color: var(--brand-atmos); }
+    .badge-val--good  { background: rgba(226,233,156,.14); color: var(--brand-cloro); }
+    .badge-val--mid   { background: rgba(251,221,122,.10); color: var(--brand-nubia); }
+    .badge-val--bad   { background: rgba(220,98,94,.12);   color: var(--brand-khewra); }
+
+    /* ─────────────────────────────────────────────
+       IMPL CARDS
+       ───────────────────────────────────────────── */
+    .impl-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: var(--sp-5);
+    }
+    .impl-card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: var(--radius-md); padding: var(--sp-6);
+      display: flex; flex-direction: column; gap: var(--sp-4);
+      transition: border-color var(--dur) var(--ease);
+    }
+    .impl-card:hover { border-color: var(--border-hover); }
+    .impl-card__header { display: flex; align-items: center; gap: var(--sp-3); }
+    .impl-card__chip {
+      width: 44px; height: 44px; border-radius: var(--radius-sm);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 1.375rem; flex-shrink: 0;
+    }
+    .impl-card__chip--teal   { background: rgba(119,197,213,.12); }
+    .impl-card__chip--kobold { background: rgba(0,98,152,.12); }
+    .impl-card__chip--amber  { background: rgba(251,221,122,.10); }
+    .impl-card__chip--coral  { background: rgba(248,124,86,.10); }
+    .impl-card__name {
+      font-family: var(--font-heading); font-size: 1.0625rem; font-weight: 600;
+      text-transform: uppercase; letter-spacing: .04em;
+    }
+    .impl-card__sub { font-size: .8125rem; color: var(--muted-foreground); }
+    .impl-card__body { font-size: .9375rem; color: var(--muted-foreground); line-height: 1.72; }
+    .impl-card__tags { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: auto; }
+
+    /* ─────────────────────────────────────────────
+       TAGS & INLINE CODE
+       ───────────────────────────────────────────── */
+    .tag {
+      display: inline-block; padding: var(--sp-1) var(--sp-3);
+      background: rgba(255,255,255,.05); border: 1px solid var(--border);
+      border-radius: var(--radius-xxs);
+      font-size: .6875rem; font-weight: 500; color: var(--muted-foreground);
+    }
+    .tag--teal   { background: rgba(119,197,213,.08); border-color: rgba(119,197,213,.22); color: var(--brand-atmos); }
+    .tag--kobold { background: rgba(0,98,152,.10); border-color: rgba(0,98,152,.3); color: var(--brand-antar); }
+    .tag--amber  { background: rgba(251,221,122,.08); border-color: rgba(251,221,122,.22); color: var(--brand-nubia); }
+    .tag--lime   { background: rgba(226,233,156,.08); border-color: rgba(226,233,156,.22); color: var(--brand-cloro); }
+    .tag--coral  { background: rgba(248,124,86,.08); border-color: rgba(248,124,86,.22); color: var(--brand-carota); }
+
+    .inline-code {
+      font-family: var(--font-mono); font-size: .75em;
+      background: rgba(255,255,255,.07); border-radius: 3px;
+      padding: .1em .35em; color: var(--brand-atmos);
+    }
+
+    /* ─────────────────────────────────────────────
+       INFO BOX
+       ───────────────────────────────────────────── */
+    .info-box {
+      background: #0D0D0D; border: 1px solid var(--border);
+      border-radius: var(--radius-sm); padding: var(--sp-5); margin-top: var(--sp-6);
+    }
+    .info-box--teal  { background: rgba(119,197,213,.05); border-color: rgba(119,197,213,.22); }
+    .info-box--amber { background: rgba(251,221,122,.05); border-color: rgba(251,221,122,.22); }
+    .info-box__label {
+      font-size: .6875rem; font-weight: 700;
+      text-transform: uppercase; letter-spacing: .1em; margin-bottom: var(--sp-3);
+    }
+    .info-box__label--teal  { color: var(--brand-atmos); }
+    .info-box__label--amber { color: var(--brand-nubia); }
+    .info-box__body { font-size: .9375rem; color: var(--muted-foreground); line-height: 1.72; }
+    .info-box__body strong { color: var(--foreground); }
+
+    /* ─────────────────────────────────────────────
+       FOOTER
+       ───────────────────────────────────────────── */
+    .footer { border-top: 1px solid var(--border); padding-block: var(--sp-12); }
+    .footer__inner {
+      display: flex; align-items: center; justify-content: space-between;
+      flex-wrap: wrap; gap: var(--sp-6);
+    }
+    .footer__copy { font-size: .8125rem; color: var(--muted-foreground); }
+    .footer__links { display: flex; align-items: center; gap: var(--sp-4); }
+    .footer__link {
+      font-size: .8125rem; color: var(--muted-foreground);
+      transition: color var(--dur) var(--ease);
+    }
+    .footer__link:hover { color: var(--foreground); }
+
+    /* ─────────────────────────────────────────────
+       REVEAL ANIMATIONS
+       ───────────────────────────────────────────── */
+    .r { opacity: 0; transform: translateY(20px); transition: opacity .55s var(--ease), transform .55s var(--ease); }
+    .r.in { opacity: 1; transform: translateY(0); }
+    .r-d1 { transition-delay: .1s; }
+    .r-d2 { transition-delay: .2s; }
+    .r-d3 { transition-delay: .3s; }
+    .r-d4 { transition-delay: .4s; }
+    .r-d5 { transition-delay: .5s; }
+
+    /* ─────────────────────────────────────────────
+       RESPONSIVE
+       ───────────────────────────────────────────── */
+    @media (max-width: 900px) {
+      .nav__links .nav__link { display: none; }
+      .nav__toggle { display: flex; }
+      .hero__inner { grid-template-columns: 1fr; gap: var(--sp-8); padding-block: var(--sp-6) var(--sp-8); }
+      .cc-terminal { font-size: .75rem; }
+      .metric-grid { grid-template-columns: repeat(2, 1fr); }
+      .tutorial-grid { grid-template-columns: repeat(2, 1fr); }
+      .impl-grid { grid-template-columns: 1fr; }
+    }
+
+    @media (max-width: 640px) {
+      .sec { padding-block: var(--sp-12); }
+      .tutorial-grid { grid-template-columns: 1fr; }
+      .metric-grid { grid-template-columns: repeat(2, 1fr); }
+      .compare-table th, .compare-table td { padding: var(--sp-3) var(--sp-4); }
+    }
+
+    @media (max-width: 480px) {
+      .hero { padding-top: 4.5rem; min-height: auto; align-items: flex-start; padding-bottom: var(--sp-12); }
+      .hero__inner { padding-block: var(--sp-4) var(--sp-4); gap: var(--sp-6); }
+      .cc-terminal { font-size: .6875rem; }
+      .cc-terminal__body { padding: var(--sp-4); gap: var(--sp-2); }
+      .hero__feature { font-size: .6875rem; padding: var(--sp-1) var(--sp-3); }
+      .hub-grid { grid-template-columns: 1fr; }
+      .metric-grid { grid-template-columns: 1fr; }
+      .footer__inner { flex-direction: column; align-items: flex-start; }
+    }
+
+    @media (min-width: 1440px) {
+      :root { --max-w: 88rem; --px: clamp(2rem, 4vw, 4rem); }
+      .hub-grid { grid-template-columns: repeat(5, 1fr); }
+      .t-xl { font-size: clamp(2.5rem, 5vw, 5rem); }
+      .t-lg { font-size: clamp(2rem, 3.5vw, 3.5rem); }
+    }
+
+    @media (min-width: 1920px) {
+      :root { --max-w: 110rem; --px: clamp(3rem, 4vw, 5rem); }
+    }
+
+    @media (max-width: 320px) {
+      :root { --px: .75rem; }
+      .t-xl { font-size: 1.875rem; }
+      .btn { font-size: .75rem; padding: var(--sp-2) var(--sp-4); }
+      .hero__stat-num { font-size: 1.25rem; }
+      .metric-card__num { font-size: 1.75rem; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- ═══════════════════════════════════════════
+       NAV
+       ═══════════════════════════════════════════ -->
+  <nav class="nav" id="mainNav">
+    <div class="wrap">
+      <div class="nav__inner">
+        <a href="#inicio" class="nav__logo" aria-label="Overlens">
+          <svg style="--fill-0:var(--neutral-white);" preserveAspectRatio="xMidYMid meet" viewBox="0 0 264 34" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Overlens">
+<path d="M17.1415 34C14.7474 34 12.513 33.5593 10.4381 32.6778C8.36326 31.7963 6.54377 30.5843 4.97965 29.0417C3.41553 27.4676 2.18658 25.6574 1.29279 23.6111C0.430931 21.5333 0 19.3139 0 16.9528C0 14.5917 0.430931 12.388 1.29279 10.3417C2.18658 8.29537 3.39957 6.50093 4.93177 4.95833C6.49589 3.38426 8.29942 2.17222 10.3423 1.32222C12.4172 0.440741 14.6517 0 17.0457 0C19.4398 0 21.6583 0.440741 23.7012 1.32222C25.7761 2.17222 27.5956 3.38426 29.1597 4.95833C30.7238 6.50093 31.9368 8.31111 32.7987 10.3889C33.6924 12.4352 34.1393 14.6389 34.1393 17C34.1393 19.3611 33.6924 21.5806 32.7987 23.6583C31.9368 25.7046 30.7238 27.4991 29.1597 29.0417C27.6275 30.5843 25.824 31.7963 23.7491 32.6778C21.7062 33.5593 19.5036 34 17.1415 34ZM17.0457 28.8056C19.3121 28.8056 21.2912 28.3019 22.983 27.2944C24.7067 26.287 26.0474 24.9019 27.005 23.1389C27.9946 21.3444 28.4893 19.2824 28.4893 16.9528C28.4893 15.2213 28.2021 13.6472 27.6275 12.2306C27.0848 10.7824 26.3028 9.53889 25.2813 8.5C24.2598 7.42963 23.0468 6.61111 21.6423 6.04445C20.2697 5.47778 18.7375 5.19444 17.0457 5.19444C14.8113 5.19444 12.8322 5.69815 11.1085 6.70556C9.41665 7.68148 8.07597 9.05093 7.08642 10.8139C6.1288 12.5769 5.64999 14.6231 5.64999 16.9528C5.64999 18.6843 5.92131 20.2898 6.46397 21.7694C7.03854 23.2176 7.8206 24.4611 8.81015 25.5C9.83162 26.5389 11.0446 27.3574 12.4491 27.9556C13.8536 28.5222 15.3858 28.8056 17.0457 28.8056Z" fill="var(--fill-0, black)"/>
+<path d="M226.573 34C223.924 34 221.673 33.5278 219.822 32.5833C217.97 31.6389 216.31 30.2537 214.842 28.4278L218.577 24.7444C219.502 26.0667 220.604 27.1056 221.881 27.8611C223.157 28.5852 224.785 28.9472 226.764 28.9472C228.616 28.9472 230.084 28.5694 231.17 27.8139C232.287 27.0583 232.845 26.0194 232.845 24.6972C232.845 23.5954 232.558 22.6981 231.984 22.0056C231.409 21.313 230.643 20.7463 229.685 20.3056C228.76 19.8333 227.722 19.4241 226.573 19.0778C225.456 18.7 224.323 18.2907 223.173 17.85C222.056 17.3778 221.019 16.7954 220.061 16.1028C219.135 15.4102 218.385 14.513 217.811 13.4111C217.236 12.3093 216.949 10.9083 216.949 9.20833C216.949 7.25648 217.428 5.6037 218.385 4.25C219.375 2.86482 220.7 1.81019 222.359 1.08611C224.019 0.362037 225.871 0 227.914 0C230.116 0 232.079 0.425 233.803 1.275C235.559 2.125 236.979 3.21111 238.064 4.53333L234.33 8.21667C233.372 7.1463 232.367 6.35926 231.313 5.85556C230.292 5.32037 229.111 5.05278 227.77 5.05278C226.11 5.05278 224.801 5.38333 223.844 6.04445C222.918 6.70556 222.455 7.63426 222.455 8.83056C222.455 9.83796 222.742 10.6565 223.317 11.2861C223.892 11.8843 224.642 12.4037 225.567 12.8444C226.525 13.2537 227.562 13.6472 228.68 14.025C229.829 14.4028 230.962 14.8278 232.079 15.3C233.228 15.7722 234.266 16.3861 235.192 17.1417C236.149 17.8657 236.915 18.8102 237.49 19.975C238.064 21.1398 238.352 22.6037 238.352 24.3667C238.352 27.3259 237.282 29.6713 235.144 31.4028C233.037 33.1343 230.18 34 226.573 34Z" fill="var(--fill-0, black)"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M253.562 20.7778C251.551 20.7778 249.747 20.3213 248.151 19.4083C246.587 18.4639 245.358 17.2046 244.464 15.6306C243.571 14.0565 243.124 12.2935 243.124 10.3417C243.124 8.38982 243.555 6.64259 244.417 5.1C245.31 3.52593 246.539 2.28241 248.103 1.36944C249.668 0.456481 251.471 0 253.514 0C255.557 0 257.36 0.456481 258.925 1.36944C260.521 2.28241 261.766 3.52593 262.659 5.1C263.553 6.64259 264 8.38982 264 10.3417C264 12.2935 263.553 14.0722 262.659 15.6778C261.766 17.2519 260.537 18.4954 258.972 19.4083C257.408 20.3213 255.605 20.7778 253.562 20.7778ZM253.514 19.2667C255.27 19.2667 256.802 18.8731 258.111 18.0861C259.451 17.2991 260.505 16.2287 261.271 14.875C262.037 13.5213 262.42 12.0102 262.42 10.3417C262.42 8.67315 262.037 7.17778 261.271 5.85556C260.505 4.53333 259.451 3.4787 258.111 2.69167C256.802 1.90463 255.27 1.51111 253.514 1.51111C251.79 1.51111 250.258 1.90463 248.917 2.69167C247.609 3.4787 246.571 4.53333 245.805 5.85556C245.071 7.17778 244.704 8.67315 244.704 10.3417C244.704 12.0102 245.071 13.5213 245.805 14.875C246.571 16.2287 247.609 17.2991 248.917 18.0861C250.258 18.8731 251.79 19.2667 253.514 19.2667Z" fill="var(--fill-0, black)"/>
+<path d="M35.5189 0.472222L49.0693 33.5278H52.8998L66.546 0.472222H60.6566L51.0372 24.5938L41.5041 0.472222H35.5189Z" fill="var(--fill-0, black)"/>
+<path d="M71.3479 0.472222V33.5278H93.9V28.5694H76.8543V19.0306H92.272V14.2611H76.8543V5.43056H93.6606V0.472222H71.3479Z" fill="var(--fill-0, black)"/>
+<path d="M105.097 19.5028H106.516L117.977 33.5278H124.92L113.159 19.4705C114.847 19.3619 116.357 18.9791 117.689 18.3222C119.286 17.5352 120.514 16.4333 121.376 15.0167C122.27 13.6 122.717 11.9315 122.717 10.0111C122.717 8.18518 122.27 6.56389 121.376 5.14722C120.514 3.69908 119.286 2.56574 117.689 1.74722C116.093 0.897222 114.242 0.472222 112.135 0.472222H99.5904V33.5278H105.097V19.5028ZM105.097 15.0167V5.19444H111.896C113.588 5.19444 114.896 5.66667 115.822 6.61111C116.748 7.55556 117.211 8.72037 117.211 10.1056C117.211 11.6481 116.732 12.8602 115.774 13.7417C114.849 14.5917 113.54 15.0167 111.848 15.0167H105.097Z" fill="var(--fill-0, black)"/>
+<path d="M129.002 33.5278V0.472222H134.508V28.5694H150.309V33.5278H129.002Z" fill="var(--fill-0, black)"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M155.327 0.472222V33.5278H177.879V28.5694H160.833V19.0306H176.251V14.2611H160.833V5.43056H177.64V0.472222H155.327Z" fill="var(--fill-0, black)"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M205.116 23.282L187.4 0.472222H183.57V33.5278H189.076V10.718L206.792 33.5278H210.623V0.472222H205.116V23.282Z" fill="var(--fill-0, black)"/>
+<path d="M251.886 11.05H252.336L256.1 15.6778H258.398L254.488 11.0413C255.372 10.9899 256.1 10.7094 256.674 10.2C257.345 9.63333 257.68 8.86204 257.68 7.88611C257.68 6.97315 257.345 6.23333 256.674 5.66667C256.036 5.06852 255.206 4.76944 254.184 4.76944H250.067V15.6778H251.886V11.05ZM251.886 9.53889V6.32778H254.089C254.631 6.32778 255.062 6.48518 255.381 6.8C255.701 7.11481 255.86 7.49259 255.86 7.93333C255.86 8.43704 255.701 8.83056 255.381 9.11389C255.062 9.39722 254.631 9.53889 254.089 9.53889H251.886Z" fill="var(--fill-0, black)"/>
+</g>
+</svg>
+        </a>
+        <nav class="nav__links" aria-label="Navegação">
+          <a href="#problema" class="nav__link">Problema</a>
+          <a href="#conceito" class="nav__link">Conceito</a>
+          <a href="#metodo" class="nav__link">Método</a>
+          <a href="#resultados" class="nav__link">Resultados</a>
+          <a href="#implementacao" class="nav__link">Implementação</a>
+        </nav>
+        <button class="nav__toggle" id="navToggle" aria-label="Abrir menu">
+          <span class="nav__toggle__dot"></span><span class="nav__toggle__dot"></span><span class="nav__toggle__dot"></span>
+          <span class="nav__toggle__dot"></span><span class="nav__toggle__dot"></span><span class="nav__toggle__dot"></span>
+          <span class="nav__toggle__dot"></span><span class="nav__toggle__dot"></span><span class="nav__toggle__dot"></span>
+        </button>
+      </div>
+    </div>
+  </nav>
+
+  <!-- Mobile menu -->
+  <div class="nav-mobile" id="navMobile">
+    <div class="nav-mobile__header">
+      <span class="eyebrow" style="opacity:.5">Menu</span>
+      <button class="nav-mobile__close" id="navClose">
+        <span class="material-symbols-outlined">close</span>
+      </button>
+    </div>
+    <nav class="nav-mobile__links">
+      <a href="#inicio" class="nav-mobile__link nav-mobile__link--top">
+        <span class="material-symbols-outlined">arrow_upward</span> Início
+      </a>
+      <a href="#problema" class="nav-mobile__link">O Problema</a>
+      <a href="#conceito" class="nav-mobile__link">Concentração Q/K</a>
+      <a href="#metodo" class="nav-mobile__link">Como Funciona</a>
+      <a href="#resultados" class="nav-mobile__link">Resultados</a>
+      <a href="#implementacao" class="nav-mobile__link">Implementação</a>
+    </nav>
+  </div>
+
+  <!-- ═══════════════════════════════════════════
+       HERO
+       ═══════════════════════════════════════════ -->
+  <section id="inicio" class="hero">
+    <div class="wrap">
+      <div class="hero__inner">
+        <!-- Coluna esquerda -->
+        <div>
+          <div class="hero__tag">
+            <span class="hero__dot"></span>
+            <span class="eyebrow eyebrow--accent">KV Cache · NVIDIA · Raciocínio Longo</span>
+          </div>
+          <h1 class="t-xl hero__title">Tri<em>Attention</em><br>KV Cache<br>Trigonométrico</h1>
+          <p class="body-lg hero__sub">
+            Compressão eficiente de KV cache para raciocínio longo em LLMs. Alavanca a concentração Q/K no espaço pre-RoPE e uma série trigonométrica para selecionar as chaves mais importantes, mantendo a acurácia do Full Attention com uma fração da memória.
+          </p>
+          <div class="hero__acts">
+            <a href="#metodo" class="btn btn--solid">
+              <span class="material-symbols-outlined">functions</span>
+              Ver o Método
+            </a>
+            <a href="#resultados" class="btn btn--ghost">
+              <span class="material-symbols-outlined">bar_chart</span>
+              Resultados
+            </a>
+          </div>
+
+          <!-- Stats -->
+          <div class="hero__stats">
+            <div class="hero__stat">
+              <div class="hero__stat-num">2.5×</div>
+              <div class="hero__stat-label">Throughput</div>
+            </div>
+            <div class="hero__stat">
+              <div class="hero__stat-num">10.7×</div>
+              <div class="hero__stat-label">Redução de KV</div>
+            </div>
+            <div class="hero__stat">
+              <div class="hero__stat-num">32K</div>
+              <div class="hero__stat-label">Tokens Gerados</div>
+            </div>
+            <div class="hero__stat">
+              <div class="hero__stat-num">100%</div>
+              <div class="hero__stat-label">Acurácia AIME25</div>
+            </div>
+          </div>
+
+          <!-- Feature pills -->
+          <div class="hero__features">
+            <span class="hero__feature">
+              <span class="material-symbols-outlined">memory</span>
+              Pre-RoPE Space
+            </span>
+            <span class="hero__feature">
+              <span class="material-symbols-outlined">functions</span>
+              Série Trigonométrica
+            </span>
+            <span class="hero__feature">
+              <span class="material-symbols-outlined">hub</span>
+              Q/K Concentration
+            </span>
+            <span class="hero__feature">
+              <span class="material-symbols-outlined">compress</span>
+              KV Pruning Dinâmico
+            </span>
+            <span class="hero__feature">
+              <span class="material-symbols-outlined">developer_board</span>
+              GPU Consumidor
+            </span>
+          </div>
+        </div>
+
+        <!-- Coluna direita — Terminal animado -->
+        <div class="hero__visual" aria-hidden="true">
+          <div class="cc-terminal r r-d2">
+            <div class="cc-terminal__bar">
+              <span class="cc-dot cc-dot--red"></span>
+              <span class="cc-dot cc-dot--yellow"></span>
+              <span class="cc-dot cc-dot--green"></span>
+              <span class="cc-terminal__title">python — triattention</span>
+            </div>
+            <div class="cc-terminal__body">
+              <div class="cc-line" id="cl1">
+                <span class="cc-prompt">$</span>
+                <span class="cc-cmd">python inference.py --model qwen3-27b --tri</span>
+              </div>
+              <div class="cc-line" id="cl2">
+                <span class="cc-info">✦ Carregando centros Q/K calibrados...</span>
+              </div>
+              <div class="cc-line" id="cl3">
+                <span class="cc-ok">✓ 32 camadas · 40 cabeças de atenção</span>
+              </div>
+              <div class="cc-line" id="cl4">
+                <span class="cc-ok">✓ KV pruning ativo: 75% de redução</span>
+              </div>
+              <div class="cc-line" id="cl5">
+                <span class="cc-ok">✓ Série trigonométrica: 8 frequências</span>
+              </div>
+              <div class="cc-line" id="cl6">
+                <span class="cc-amber">→ Throughput: 2.5× vs Full Attention</span>
+              </div>
+              <div class="cc-line" id="cl7">
+                <span class="cc-amber">→ Memória KV: 10.7× menor</span>
+              </div>
+              <div class="cc-line" id="cl8">
+                <span class="cc-info">✦ Gerando 32K tokens... [████████░░]</span>
+              </div>
+            </div>
+          </div>
+          <div class="hero__visual-caption r r-d3">
+            <span class="badge"><span class="material-symbols-outlined" style="font-size:.875rem">memory</span>Pre-RoPE Space</span>
+            <span class="badge"><span class="material-symbols-outlined" style="font-size:.875rem">functions</span>Série Trig.</span>
+            <span class="badge"><span class="material-symbols-outlined" style="font-size:.875rem">developer_board</span>GPU Consumidor</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════════════════════════════════════
+       HUB — NAVEGAÇÃO
+       ═══════════════════════════════════════════ -->
+  <section class="hub-sec sec">
+    <div class="wrap">
+      <div class="sec-header r">
+        <p class="eyebrow">Guia Completo</p>
+        <h2 class="t-lg">O que você vai aprender</h2>
+        <p class="body-lg">Cinco seções que cobrem desde o problema do KV cache até as implementações práticas da comunidade.</p>
+      </div>
+      <div class="hub-grid">
+        <a href="#problema" class="hub-card hub-card--teal r r-d1">
+          <span class="material-symbols-outlined hub-card__icon">memory</span>
+          <div class="hub-card__title">O Problema</div>
+          <div class="hub-card__desc">Por que o KV cache vira um gargalo crítico durante o raciocínio longo, e por que as soluções existentes falham.</div>
+          <span class="material-symbols-outlined hub-card__arrow text-muted">arrow_forward</span>
+        </a>
+        <a href="#conceito" class="hub-card hub-card--kobold r r-d2">
+          <span class="material-symbols-outlined hub-card__icon">scatter_plot</span>
+          <div class="hub-card__title">Concentração Q/K</div>
+          <div class="hub-card__desc">A descoberta central: vetores Q e K se concentram em torno de centros fixos no espaço pre-RoPE.</div>
+          <span class="material-symbols-outlined hub-card__arrow text-muted">arrow_forward</span>
+        </a>
+        <a href="#metodo" class="hub-card hub-card--amber r r-d3">
+          <span class="material-symbols-outlined hub-card__icon">functions</span>
+          <div class="hub-card__title">Como Funciona</div>
+          <div class="hub-card__desc">A série trigonométrica que transforma preferências de distância em pontuações de importância para cada chave.</div>
+          <span class="material-symbols-outlined hub-card__arrow text-muted">arrow_forward</span>
+        </a>
+        <a href="#resultados" class="hub-card hub-card--coral r r-d4">
+          <span class="material-symbols-outlined hub-card__icon">bar_chart</span>
+          <div class="hub-card__title">Resultados</div>
+          <div class="hub-card__desc">AIME25 com 32K tokens: 2.5× throughput ou 10.7× de redução de memória. Baselines chegam a metade da acurácia.</div>
+          <span class="material-symbols-outlined hub-card__arrow text-muted">arrow_forward</span>
+        </a>
+        <a href="#implementacao" class="hub-card hub-card--lime r r-d5">
+          <span class="material-symbols-outlined hub-card__icon">build</span>
+          <div class="hub-card__title">Implementação</div>
+          <div class="hub-card__desc">OpenClaw em GPU de 24 GB, implementação C/ggml com HIP/ROCm e TurboQuant para até 6.8× de compressão efetiva.</div>
+          <span class="material-symbols-outlined hub-card__arrow text-muted">arrow_forward</span>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════════════════════════════════════
+       SEÇÃO 1 — O PROBLEMA
+       ═══════════════════════════════════════════ -->
+  <section id="problema" class="sec sec--alt">
+    <div class="wrap">
+      <div class="sec-header r">
+        <p class="eyebrow">Seção 01</p>
+        <h2 class="t-lg">O Problema do KV Cache</h2>
+        <p class="body-lg">O raciocínio estendido em LLMs exige gerar dezenas de milhares de tokens. Cada token novo empilha entradas no KV cache e o custo de memória cresce sem parar.</p>
+      </div>
+
+      <div class="tutorial-grid">
+
+        <!-- Card 1 -->
+        <div class="tut-card r r-d1">
+          <div class="tut-card__header" role="button" tabindex="0" aria-expanded="false" onclick="toggleTut(this)">
+            <div class="tut-card__num tut-card__num--teal">01</div>
+            <div class="tut-card__info">
+              <div class="tut-card__title">O que é KV Cache</div>
+              <div class="tut-card__sub">keys · values · crescimento linear</div>
+            </div>
+            <span class="tut-card__chevron material-symbols-outlined">expand_more</span>
+          </div>
+          <div class="tut-card__body">
+            <div class="tut-card__inner">
+              <p class="tut-card__desc">
+                Durante a geração autoregressiva, cada camada de atenção precisa acessar todas as chaves (<span class="inline-code">K</span>) e valores (<span class="inline-code">V</span>) já gerados para computar o próximo token. Esses tensores são armazenados em cache para evitar recomputação. É o chamado KV cache.
+              </p>
+              <ul class="tut-card__list">
+                <li>O tamanho do KV cache cresce <strong>linearmente</strong> com o número de tokens gerados</li>
+                <li>Para 32K tokens em um modelo 32B, o cache pode ocupar a GPU inteira</li>
+                <li>Com Full Attention, todos os tokens precisam estar na memória durante a geração</li>
+                <li>Isso cria um gargalo severo de memória em raciocínio longo (AIME, código, ciência)</li>
+              </ul>
+              <div class="tut-card__tip"><strong>Contexto:</strong> O OpenClaw, um agente de 32B parâmetros, chega ao out-of-memory antes de completar a primeira tarefa com Full Attention em uma GPU de 24 GB.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 2 -->
+        <div class="tut-card r r-d2">
+          <div class="tut-card__header" role="button" tabindex="0" aria-expanded="false" onclick="toggleTut(this)">
+            <div class="tut-card__num tut-card__num--kobold">02</div>
+            <div class="tut-card__info">
+              <div class="tut-card__title">Por que RoPE complica tudo</div>
+              <div class="tut-card__sub">rotação posicional · queries instáveis</div>
+            </div>
+            <span class="tut-card__chevron material-symbols-outlined">expand_more</span>
+          </div>
+          <div class="tut-card__body">
+            <div class="tut-card__inner">
+              <p class="tut-card__desc">
+                RoPE (Rotary Position Embedding) codifica a posição dos tokens rotacionando os vetores Q e K no espaço de embeddings. O problema: a rotação muda com cada nova posição gerada.
+              </p>
+              <ul class="tut-card__list">
+                <li>Após RoPE, cada query tem uma direção diferente dependendo da posição atual</li>
+                <li>Métodos líderes estimam a importância das chaves usando queries <strong>pós-RoPE recentes</strong></li>
+                <li>Queries representativas são muito poucas porque se tornam raras à medida que tokens se acumulam</li>
+                <li>Resultado: seleção ruim de top-keys e raciocínio instável nos benchmarks</li>
+              </ul>
+              <div class="tut-card__tip"><strong>Problema central:</strong> Usar queries pós-RoPE para estimar importância é como usar uma bússola que gira com o observador: a referência nunca é confiável.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 3 -->
+        <div class="tut-card r r-d3">
+          <div class="tut-card__header" role="button" tabindex="0" aria-expanded="false" onclick="toggleTut(this)">
+            <div class="tut-card__num tut-card__num--amber">03</div>
+            <div class="tut-card__info">
+              <div class="tut-card__title">A falha dos métodos atuais</div>
+              <div class="tut-card__sub">baselines · metade da acurácia</div>
+            </div>
+            <span class="tut-card__chevron material-symbols-outlined">expand_more</span>
+          </div>
+          <div class="tut-card__body">
+            <div class="tut-card__inner">
+              <p class="tut-card__desc">
+                Os métodos líderes de compressão de KV cache tentam descartar as chaves menos relevantes durante a geração. Mas a estimativa de relevância baseada em atenção pós-RoPE é fundamentalmente instável para raciocínio longo.
+              </p>
+              <ul class="tut-card__list">
+                <li>No AIME25 com geração de 32K tokens, baselines líderes atingem <strong>~50% da acurácia</strong> do Full Attention</li>
+                <li>A degradação é especialmente grave quando o raciocínio exige manter contexto distante na memória</li>
+                <li>Maior taxa de compressão → maior instabilidade na seleção de chaves</li>
+                <li>Nenhum método existente mantinha acurácia completa na mesma eficiência antes do TriAttention</li>
+              </ul>
+              <div class="tut-card__tip"><strong>O gap:</strong> Na mesma eficiência em que TriAttention mantém acurácia total, os concorrentes perdem metade do desempenho de raciocínio.</div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════════════════════════════════════
+       SEÇÃO 2 — CONCENTRAÇÃO Q/K
+       ═══════════════════════════════════════════ -->
+  <section id="conceito" class="sec">
+    <div class="wrap">
+      <div class="sec-header r">
+        <p class="eyebrow">Seção 02</p>
+        <h2 class="t-lg">Concentração Q/K no Espaço Pre-RoPE</h2>
+        <p class="body-lg">A descoberta que torna o TriAttention possível: no espaço anterior à rotação posicional, os vetores Q e K se concentram em torno de centros fixos e estáveis.</p>
+      </div>
+
+      <div class="concept-grid">
+
+        <!-- Conceito 1 -->
+        <div class="concept-card r">
+          <div class="concept-card__header" onclick="toggleConcept(this)">
+            <div class="concept-card__icon concept-card__icon--teal">
+              <span class="material-symbols-outlined">scatter_plot</span>
+            </div>
+            <div class="concept-card__content">
+              <div class="concept-card__title">O que é a concentração Q/K</div>
+              <div class="concept-card__subtitle">Vetores Q e K se agrupam em torno de centros não-nulos fixos no espaço pre-RoPE, independente da posição do token.</div>
+            </div>
+            <div class="concept-card__expand">
+              <span class="material-symbols-outlined">expand_more</span>
+            </div>
+          </div>
+          <div class="concept-card__body">
+            <div class="concept-card__inner">
+              <p class="concept-card__desc">
+                Antes de aplicar o RoPE, os vetores de query (<span class="inline-code">Q</span>) e key (<span class="inline-code">K</span>) exibem uma propriedade geométrica marcante: eles estão fortemente concentrados em torno de centros fixos não-nulos. Esses centros permanecem estáveis independente da posição do token no contexto.
+              </p>
+              <ul class="concept-card__list">
+                <li>No espaço post-RoPE, Q e K giram com a posição, o que torna impossível ter um centro estável</li>
+                <li>No espaço pre-RoPE, os vetores formam <strong>nuvens compactas</strong> em torno de centros específicos</li>
+                <li>Os centros são determinísticos por cabeça de atenção e camada do modelo</li>
+                <li>Essa estabilidade persiste em toda a geração: a mesma nuvem independente de posição ou conteúdo</li>
+              </ul>
+              <div class="concept-card__tip">
+                <strong>Analogia:</strong> Imagine uma bússola que funciona mesmo quando o observador gira. O norte magnético (o centro pre-RoPE) não muda com a rotação posicional.
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Conceito 2 -->
+        <div class="concept-card r r-d1">
+          <div class="concept-card__header" onclick="toggleConcept(this)">
+            <div class="concept-card__icon concept-card__icon--kobold">
+              <span class="material-symbols-outlined">straighten</span>
+            </div>
+            <div class="concept-card__content">
+              <div class="concept-card__title">Preferência de Distância via Série Trigonométrica</div>
+              <div class="concept-card__subtitle">Os centros determinam quais distâncias entre tokens o modelo prefere atender, modelado por uma série de funções trigonométricas.</div>
+            </div>
+            <div class="concept-card__expand">
+              <span class="material-symbols-outlined">expand_more</span>
+            </div>
+          </div>
+          <div class="concept-card__body">
+            <div class="concept-card__inner">
+              <p class="concept-card__desc">
+                A concentração Q/K tem uma consequência direta e poderosa: quando queries se concentram em torno de um centro fixo, elas passam a atender sistematicamente tokens a certas distâncias relativas. O padrão de quais distâncias são preferidas é capturado por uma <strong>série trigonométrica</strong> cujos coeficientes dependem dos centros Q e K.
+              </p>
+              <div class="formula-block">
+                <div class="formula-block__label">Preferência de distância (forma simplificada)</div>
+                <div class="formula-block__text"><span class="c">// score(posição_relativa) ≈ série trigonométrica nos centros Q/K</span>
+<span class="v">score</span>(<span class="k">Δpos</span>) = <span class="s">Σ</span>ₖ  <span class="h">αₖ</span> · cos(<span class="k">θₖ</span> · <span class="k">Δpos</span>) + <span class="h">βₖ</span> · sin(<span class="k">θₖ</span> · <span class="k">Δpos</span>)
+
+<span class="c">// onde αₖ, βₖ derivam dos centros Q e K da cabeça de atenção
+// θₖ são as frequências de rotação do RoPE</span></div>
+              </div>
+              <ul class="concept-card__list">
+                <li>A série converge rapidamente: poucos termos capturam a maior parte da preferência</li>
+                <li>Cada cabeça de atenção tem seu próprio perfil de preferência de distância</li>
+                <li>Chaves próximas (tokens recentes) geralmente recebem maior score, mas não exclusivamente</li>
+                <li>O perfil explica por que alguns modelos preferem contexto local e outros contexto global</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <!-- Conceito 3 -->
+        <div class="concept-card r r-d2">
+          <div class="concept-card__header" onclick="toggleConcept(this)">
+            <div class="concept-card__icon concept-card__icon--amber">
+              <span class="material-symbols-outlined">linear_scale</span>
+            </div>
+            <div class="concept-card__content">
+              <div class="concept-card__title">Normas Q/K como Sinal Adicional</div>
+              <div class="concept-card__subtitle">Além da posição, as normas dos vetores Q e K fornecem um segundo sinal de importância independente do conteúdo.</div>
+            </div>
+            <div class="concept-card__expand">
+              <span class="material-symbols-outlined">expand_more</span>
+            </div>
+          </div>
+          <div class="concept-card__body">
+            <div class="concept-card__inner">
+              <p class="concept-card__desc">
+                O TriAttention combina dois sinais para estimar a importância de cada chave: o score posicional da série trigonométrica e a magnitude (norma) dos vetores Q e K. Chaves com normas altas tendem a receber scores de atenção maiores, independente de onde estão.
+              </p>
+              <ul class="concept-card__list">
+                <li>A norma <span class="inline-code">‖K‖</span> captura a "expressividade" do token no espaço de chaves</li>
+                <li>A norma <span class="inline-code">‖Q‖</span> amplifica ou atenua a atenção geral da query</li>
+                <li>Juntos, score posicional + normas formam uma estimativa de importância <strong>sem precisar calcular atenção real</strong></li>
+                <li>Isso elimina a necessidade de manter queries representativas pós-RoPE, a maior fonte de instabilidade dos baselines</li>
+              </ul>
+              <div class="concept-card__tip">
+                <strong>Vantagem prática:</strong> O score de importância pode ser computado com muito menos memória e sem acesso às queries recentes, tornando a compressão estável mesmo em cadeias de raciocínio longas.
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════════════════════════════════════
+       SEÇÃO 3 — COMO FUNCIONA (MÉTODO)
+       ═══════════════════════════════════════════ -->
+  <section id="metodo" class="sec sec--alt">
+    <div class="wrap">
+      <div class="sec-header r">
+        <p class="eyebrow">Seção 03</p>
+        <h2 class="t-lg">Como o TriAttention Funciona</h2>
+        <p class="body-lg">Quatro passos que transformam a observação sobre concentração Q/K em um mecanismo eficiente de compressão de KV cache durante a inferência.</p>
+      </div>
+
+      <div class="tutorial-grid">
+
+        <!-- Passo 1 -->
+        <div class="tut-card r r-d1">
+          <div class="tut-card__header" role="button" tabindex="0" aria-expanded="false" onclick="toggleTut(this)">
+            <div class="tut-card__num tut-card__num--teal">01</div>
+            <div class="tut-card__info">
+              <div class="tut-card__title">Estimar os Centros Q/K</div>
+              <div class="tut-card__sub">calibração offline · por cabeça</div>
+            </div>
+            <span class="tut-card__chevron material-symbols-outlined">expand_more</span>
+          </div>
+          <div class="tut-card__body">
+            <div class="tut-card__inner">
+              <p class="tut-card__desc">
+                Antes do deploy, uma etapa de calibração offline computa os centros dos vetores Q e K para cada cabeça de atenção em cada camada do modelo.
+              </p>
+              <ul class="tut-card__list">
+                <li>Passa um conjunto de amostras representativas pelo modelo</li>
+                <li>Coleta os vetores Q e K <strong>antes</strong> da aplicação do RoPE</li>
+                <li>Calcula a média dos vetores por cabeça de atenção; esses são os centros</li>
+                <li>Os centros são salvos como estatísticas do modelo (arquivos leves, ~poucos MBs)</li>
+              </ul>
+              <div class="tut-card__tip"><strong>Prático:</strong> A comunidade já disponibiliza estatísticas de calibração pré-computadas para Qwen3, eliminando essa etapa para a maioria dos usuários.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Passo 2 -->
+        <div class="tut-card r r-d2">
+          <div class="tut-card__header" role="button" tabindex="0" aria-expanded="false" onclick="toggleTut(this)">
+            <div class="tut-card__num tut-card__num--kobold">02</div>
+            <div class="tut-card__info">
+              <div class="tut-card__title">Calcular Scores Posicionais</div>
+              <div class="tut-card__sub">série trigonométrica · distância relativa</div>
+            </div>
+            <span class="tut-card__chevron material-symbols-outlined">expand_more</span>
+          </div>
+          <div class="tut-card__body">
+            <div class="tut-card__inner">
+              <p class="tut-card__desc">
+                Durante a inferência, para cada nova query gerada, o TriAttention usa os centros calibrados e as frequências do RoPE para calcular um score de preferência para cada posição no contexto.
+              </p>
+              <ul class="tut-card__list">
+                <li>Avalia a série trigonométrica na distância relativa entre a query atual e cada chave</li>
+                <li>Não requer acesso às queries individuais, apenas aos <strong>centros</strong> e posições</li>
+                <li>O cálculo é muito mais barato que computar atenção completa</li>
+                <li>Produz um ranking de importância posicional para todas as chaves no cache</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <!-- Passo 3 -->
+        <div class="tut-card r r-d3">
+          <div class="tut-card__header" role="button" tabindex="0" aria-expanded="false" onclick="toggleTut(this)">
+            <div class="tut-card__num tut-card__num--amber">03</div>
+            <div class="tut-card__info">
+              <div class="tut-card__title">Combinar com Normas e Selecionar</div>
+              <div class="tut-card__sub">score final · top-k keys · pruning</div>
+            </div>
+            <span class="tut-card__chevron material-symbols-outlined">expand_more</span>
+          </div>
+          <div class="tut-card__body">
+            <div class="tut-card__inner">
+              <p class="tut-card__desc">
+                O score posicional é combinado com as normas dos vetores K para gerar um score final de importância. As top-k chaves recebem prioridade; as demais são descartadas do cache ativo.
+              </p>
+              <ul class="tut-card__list">
+                <li>Score final = score_posicional × f(‖K‖); chaves com maior norma amplificam seu score</li>
+                <li>A taxa de compressão (quantas chaves manter) é configurável por cabeça e por camada</li>
+                <li>Chaves descartadas não são mais carregadas na memória de atenção</li>
+                <li>O processo acontece <strong>dinamicamente</strong> a cada token gerado, adaptando-se ao contexto</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+      </div>
+
+      <div class="info-box info-box--teal r" style="margin-top: var(--sp-10)">
+        <div class="info-box__label info-box__label--teal">Por que isso funciona melhor</div>
+        <div class="info-box__body">
+          Ao usar os <strong>centros Q/K no espaço pre-RoPE</strong> como proxy para a query real, o TriAttention tem um sinal estável e representativo para todo o processo de geração, não apenas para as últimas posições. A série trigonométrica transforma esse proxy em um score posicional fundamentado na física da atenção com RoPE, não em heurísticas. O resultado é uma seleção de chaves consistente mesmo em cadeias de raciocínio com dezenas de milhares de tokens.
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ═══════════════════════════════════════════
+       SEÇÃO 4 — RESULTADOS
+       ═══════════════════════════════════════════ -->
+  <section id="resultados" class="sec">
+    <div class="wrap">
+      <div class="sec-header r">
+        <p class="eyebrow">Seção 04</p>
+        <h2 class="t-lg">Resultados no AIME25</h2>
+        <p class="body-lg">Avaliação com geração de 32K tokens no AIME25, um dos benchmarks mais exigentes de raciocínio matemático longo. O TriAttention é o único método que mantém acurácia completa com compressão agressiva.</p>
+      </div>
+
+      <!-- Metric Cards -->
+      <div class="metric-grid r">
+        <div class="metric-card metric-card--teal">
+          <div class="metric-card__eyebrow metric-card__eyebrow--teal">Throughput</div>
+          <div class="metric-card__num">2.5×</div>
+          <div class="metric-card__label">Mais Rápido</div>
+          <div class="metric-card__desc">Comparado ao Full Attention com a mesma GPU, mantendo acurácia idêntica no AIME25.</div>
+        </div>
+        <div class="metric-card metric-card--kobold">
+          <div class="metric-card__eyebrow metric-card__eyebrow--kobold">Memória KV</div>
+          <div class="metric-card__num">10.7×</div>
+          <div class="metric-card__label">Menos KV Cache</div>
+          <div class="metric-card__desc">Redução máxima de memória alcançada ainda com acurácia de raciocínio equivalente ao Full Attention.</div>
+        </div>
+        <div class="metric-card metric-card--amber">
+          <div class="metric-card__eyebrow metric-card__eyebrow--amber">Contexto</div>
+          <div class="metric-card__num">32K</div>
+          <div class="metric-card__label">Tokens Gerados</div>
+          <div class="metric-card__desc">Tamanho da janela de geração usada nos experimentos, onde os baselines já degradam significativamente.</div>
+        </div>
+        <div class="metric-card metric-card--coral">
+          <div class="metric-card__eyebrow metric-card__eyebrow--coral">Baselines</div>
+          <div class="metric-card__num">~50%</div>
+          <div class="metric-card__label">Acurácia dos Concorrentes</div>
+          <div class="metric-card__desc">Métodos líderes anteriores atingem apenas ~50% da acurácia do Full Attention na mesma eficiência.</div>
+        </div>
+      </div>
+
+      <!-- Comparison Table -->
+      <div class="compare-wrap r">
+        <table class="compare-table">
+          <thead>
+            <tr>
+              <th>Método</th>
+              <th>Acurácia AIME25</th>
+              <th>Throughput Rel.</th>
+              <th>Redução KV</th>
+              <th>Estabilidade</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Full Attention (referência)</td>
+              <td><span class="badge-val badge-val--good">100%</span></td>
+              <td><span class="badge-val">1×</span></td>
+              <td><span class="badge-val badge-val--bad">1× (sem redução)</span></td>
+              <td><span class="badge-val badge-val--good">Alta</span></td>
+            </tr>
+            <tr class="row--highlight">
+              <td>TriAttention (NVIDIA)</td>
+              <td><span class="badge-val badge-val--great">≈ 100%</span></td>
+              <td><span class="badge-val badge-val--great">2.5×</span></td>
+              <td><span class="badge-val badge-val--great">10.7×</span></td>
+              <td><span class="badge-val badge-val--great">Alta</span></td>
+            </tr>
+            <tr>
+              <td>Baselines líderes (média)</td>
+              <td><span class="badge-val badge-val--bad">~50%</span></td>
+              <td><span class="badge-val badge-val--mid">2–3×</span></td>
+              <td><span class="badge-val badge-val--mid">4–8×</span></td>
+              <td><span class="badge-val badge-val--bad">Baixa (longo)</span></td>
+            </tr>
+            <tr>
+              <td>TriAttention + TurboQuant (comunidade)</td>
+              <td><span class="badge-val badge-val--good">Alta</span></td>
+              <td><span class="badge-val badge-val--great">&gt; 3×</span></td>
+              <td><span class="badge-val badge-val--great">6.8× efetivo</span></td>
+              <td><span class="badge-val badge-val--good">Alta</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="info-box info-box--amber r">
+        <div class="info-box__label info-box__label--amber">Nota sobre os baselines</div>
+        <div class="info-box__body">
+          A tabela resume os resultados reportados no paper original (TriAttention, NVIDIA, Abril 2025) para o benchmark AIME25 com geração de 32K tokens. Os valores dos baselines representam a média dos métodos líderes avaliados, como reportado pelos autores. Os resultados com TurboQuant são da implementação da comunidade (C/ggml + HIP/ROCm) e podem variar por modelo e configuração.
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ═══════════════════════════════════════════
+       SEÇÃO 5 — IMPLEMENTAÇÃO
+       ═══════════════════════════════════════════ -->
+  <section id="implementacao" class="sec sec--alt">
+    <div class="wrap">
+      <div class="sec-header r">
+        <p class="eyebrow">Seção 05</p>
+        <h2 class="t-lg">Implementações Práticas</h2>
+        <p class="body-lg">Do paper ao deploy real: como rodar modelos 32B em GPUs de consumidor, com e sem dependência de CUDA ou PyTorch.</p>
+      </div>
+
+      <div class="impl-grid">
+
+        <!-- OpenClaw -->
+        <div class="impl-card r r-d1">
+          <div class="impl-card__header">
+            <div class="impl-card__chip impl-card__chip--teal">
+              <span class="material-symbols-outlined">developer_board</span>
+            </div>
+            <div>
+              <div class="impl-card__name">OpenClaw + TriAttention</div>
+              <div class="impl-card__sub">Agente 32B em GPU de 24 GB</div>
+            </div>
+          </div>
+          <div class="impl-card__body">
+            O OpenClaw é um agente de raciocínio com instruções padrão muito longas. Com Full Attention, um modelo 32B chega ao out-of-memory antes de completar a primeira tarefa em uma GPU de 24 GB. O TriAttention comprime o KV cache dinamicamente durante a geração, permitindo que o agente execute até o fim sem modificações no modelo, apenas na camada de atenção.
+          </div>
+          <div class="impl-card__tags">
+            <span class="tag tag--teal">32B Parâmetros</span>
+            <span class="tag tag--teal">24 GB VRAM</span>
+            <span class="tag tag--kobold">NVIDIA</span>
+            <span class="tag">Inferência</span>
+          </div>
+        </div>
+
+        <!-- ggml / C -->
+        <div class="impl-card r r-d2">
+          <div class="impl-card__header">
+            <div class="impl-card__chip impl-card__chip--amber">
+              <span class="material-symbols-outlined">code</span>
+            </div>
+            <div>
+              <div class="impl-card__name">triattention-ggml</div>
+              <div class="impl-card__sub">Implementação C pura · sem PyTorch</div>
+            </div>
+          </div>
+          <div class="impl-card__body">
+            Implementação da comunidade do KV pruning TriAttention em C/ggml com suporte HIP/ROCm. Integrada ao llama.cpp e compatível com GPUs AMD. Não requer PyTorch, CUDA ou dependências Python. Roda em ambientes puramente C + ROCm. Os resultados confirmam o efeito de pruning descrito no paper em ambiente independente de framework.
+          </div>
+          <div class="impl-card__tags">
+            <span class="tag tag--amber">C / ggml</span>
+            <span class="tag tag--amber">HIP/ROCm</span>
+            <span class="tag">llama.cpp</span>
+            <span class="tag">AMD GPU</span>
+          </div>
+        </div>
+
+        <!-- TurboQuant -->
+        <div class="impl-card r r-d3">
+          <div class="impl-card__header">
+            <div class="impl-card__chip impl-card__chip--coral">
+              <span class="material-symbols-outlined">compress</span>
+            </div>
+            <div>
+              <div class="impl-card__name">TurboQuant + TriAttention</div>
+              <div class="impl-card__sub">6.8× de compressão efetiva</div>
+            </div>
+          </div>
+          <div class="impl-card__body">
+            Combinando o pruning do TriAttention (75% das chaves descartadas) com a quantização TurboQuant turbo3 (5.12× de compressão), a comunidade atingiu ~6.8× de redução efetiva do KV cache no Qwen3.5-27B. O TurboQuant-HIP roda em GPUs AMD via ROCm. Inclui ferramenta de calibração standalone e visualização de heatmaps de atenção.
+          </div>
+          <div class="impl-card__tags">
+            <span class="tag tag--coral">75% Pruning</span>
+            <span class="tag tag--coral">5.12× Quantização</span>
+            <span class="tag tag--lime">6.8× Efetivo</span>
+            <span class="tag">Qwen3.5-27B</span>
+          </div>
+        </div>
+
+        <!-- Calibração -->
+        <div class="impl-card r r-d4">
+          <div class="impl-card__header">
+            <div class="impl-card__chip impl-card__chip--kobold">
+              <span class="material-symbols-outlined">tune</span>
+            </div>
+            <div>
+              <div class="impl-card__name">Calibração de Centros Q/K</div>
+              <div class="impl-card__sub">Estatísticas pré-computadas · Qwen3</div>
+            </div>
+          </div>
+          <div class="impl-card__body">
+            A implementação ggml inclui estatísticas de calibração pré-computadas para a família Qwen3, eliminando a necessidade de rodar a calibração offline do zero. Para novos modelos, a ferramenta standalone de calibração processa um conjunto de amostras e exporta os centros Q/K por cabeça e camada: arquivo leve compatível com o runtime C/ggml.
+          </div>
+          <div class="impl-card__tags">
+            <span class="tag tag--kobold">Qwen3 Ready</span>
+            <span class="tag tag--kobold">Calibração Offline</span>
+            <span class="tag">Heatmap Viz</span>
+            <span class="tag">Standalone Tool</span>
+          </div>
+        </div>
+
+      </div>
+
+      <div class="info-box info-box--teal r" style="margin-top: var(--sp-10)">
+        <div class="info-box__label info-box__label--teal">Onde encontrar</div>
+        <div class="info-box__body">
+          O paper original está disponível em <strong>arXiv 2604.04921</strong> e na página do Hugging Face Papers. A implementação ggml com HIP/ROCm e a versão TurboQuant foram publicadas pela comunidade no GitHub. As estatísticas de calibração para Qwen3 estão incluídas nos repositórios da implementação C. O paper foi publicado em <strong>5 de Abril de 2025</strong> pelos pesquisadores da NVIDIA: Weian Mao, Xi Lin, Wei Huang, Yuxin Xie, Tianfu Fu, Bohan Zhuang, Song Han e Yukang Chen.
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ═══════════════════════════════════════════
+       FOOTER
+       ═══════════════════════════════════════════ -->
+  <footer class="footer">
+    <div class="wrap">
+      <div class="footer__inner">
+        <div class="footer__copy">
+          Overlens · TriAttention Guide · Paper: arXiv 2604.04921 · NVIDIA 2025
+        </div>
+        <div class="footer__links">
+          <a href="#inicio" class="footer__link">Voltar ao topo</a>
+          <a href="#resultados" class="footer__link">Resultados</a>
+          <a href="#implementacao" class="footer__link">Implementação</a>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const nav        = document.getElementById('mainNav');
+    const navToggle  = document.getElementById('navToggle');
+    const navMobile  = document.getElementById('navMobile');
+    const navClose   = document.getElementById('navClose');
+
+    // Scroll → nav style
+    window.addEventListener('scroll', () => {
+      nav.classList.toggle('scrolled', window.scrollY > 20);
+    }, { passive: true });
+
+    // Mobile menu open/close
+    navToggle.addEventListener('click', () => navMobile.classList.add('open'));
+    navClose.addEventListener('click',  () => navMobile.classList.remove('open'));
+
+    const navMobileLinks = document.querySelectorAll('.nav-mobile__link');
+    navMobileLinks.forEach(link => {
+      link.addEventListener('click', () => navMobile.classList.remove('open'));
+    });
+
+    // Toggle tutorial cards
+    function toggleTut(header) {
+      const card = header.closest('.tut-card');
+      card.classList.toggle('is-open');
+      header.setAttribute('aria-expanded', card.classList.contains('is-open') ? 'true' : 'false');
+    }
+
+    document.querySelectorAll('.tut-card__header').forEach(header => {
+      header.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleTut(header); }
+      });
+    });
+
+    // Toggle concept cards
+    function toggleConcept(header) {
+      const card = header.closest('.concept-card');
+      card.classList.toggle('is-open');
+      header.setAttribute('aria-expanded', card.classList.contains('is-open') ? 'true' : 'false');
+    }
+
+    document.querySelectorAll('.concept-card__header').forEach(header => {
+      header.setAttribute('role', 'button');
+      header.setAttribute('tabindex', '0');
+      header.setAttribute('aria-expanded', 'false');
+      header.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleConcept(header); }
+      });
+    });
+
+    // Smooth scroll com offset para nav fixa
+    document.querySelectorAll('a[href^="#"]').forEach(anchor => {
+      anchor.addEventListener('click', function (e) {
+        e.preventDefault();
+        const target = document.querySelector(this.getAttribute('href'));
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    });
+
+    // Reveal animations — Intersection Observer
+    const revealEls = document.querySelectorAll('.r');
+    const revealObserver = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('in');
+          revealObserver.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.08 });
+    revealEls.forEach(el => revealObserver.observe(el));
+
+    // Terminal TriAttention animation
+    (function() {
+      const lines = document.querySelectorAll('.cc-line');
+      lines.forEach((line, i) => {
+        setTimeout(() => line.classList.add('cc-show'), 800 + i * 480);
+      });
+    })();
+
+    // Active section tracking para nav mobile
+    const sections = document.querySelectorAll('section[id]');
+    const mobileLinks = document.querySelectorAll('.nav-mobile__link[href^="#"]');
+    const sectionObserver = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          const id = entry.target.id;
+          mobileLinks.forEach(link => {
+            link.classList.toggle('active', link.getAttribute('href') === `#${id}`);
+          });
+        }
+      });
+    }, { rootMargin: '-15% 0px -65% 0px' });
+    sections.forEach(sec => sectionObserver.observe(sec));
+  </script>
+
+</body>
+</html>
